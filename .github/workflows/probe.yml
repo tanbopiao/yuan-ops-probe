@@ -35,3 +35,73 @@ jobs:
           for n in $(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "云端失联告警 in:title" --json number --jq '.[].number'); do
             gh issue close "$n" -R "$GITHUB_REPOSITORY" -c "云端已恢复（$(date -u '+%F %T') UTC）。"
           done
+      - name: Auto reboot after 15min outage (max 1 per hour)
+        if: env.FAIL != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TENCENT_SECRET_ID: ${{ secrets.TENCENT_SECRET_ID }}
+          TENCENT_SECRET_KEY: ${{ secrets.TENCENT_SECRET_KEY }}
+        run: |
+          N=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "云端失联告警 in:title" --json number --jq 'length')
+          if [ "$N" = "0" ]; then echo "no open alert issue, skip"; exit 0; fi
+          export ALERT_NUM=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "云端失联告警 in:title" --json number --jq '.[0].number')
+          python3 - <<'PYEOF'
+          import os, json, subprocess, hashlib, hmac, urllib.request
+          from datetime import datetime, timezone
+
+          REPO = os.environ['GITHUB_REPOSITORY']
+          NUM = os.environ['ALERT_NUM']
+
+          def gh(*args):
+              r = subprocess.run(['gh'] + list(args), capture_output=True, text=True)
+              return r.stdout
+
+          now = datetime.now(timezone.utc)
+          created = gh('issue', 'view', NUM, '-R', REPO, '--json', 'createdAt', '--jq', '.createdAt').strip()
+          created_dt = datetime.fromisoformat(created.replace('Z', '+00:00'))
+          streak_min = (now - created_dt).total_seconds() / 60
+          if streak_min < 15:
+              print(f"outage streak {streak_min:.0f} min < 15, no reboot")
+              raise SystemExit
+
+          comments = gh('issue', 'view', NUM, '-R', REPO, '--json', 'comments', '--jq', '.comments[].body')
+          last_reboot = None
+          for line in comments.splitlines():
+              if 'REBOOT_TRIGGERED' in line:
+                  try:
+                      last_reboot = datetime.fromisoformat(line.split('REBOOT_TRIGGERED', 1)[1].strip().replace('Z', '+00:00'))
+                  except Exception:
+                      pass
+          if last_reboot and (now - last_reboot).total_seconds() < 3600:
+              print(f"last API reboot at {last_reboot.isoformat()} < 1h ago, skip")
+              raise SystemExit
+
+          sid = os.environ['TENCENT_SECRET_ID']
+          skey = os.environ['TENCENT_SECRET_KEY']
+          host, service, version, region = 'lighthouse.tencentcloudapi.com', 'lighthouse', '2020-03-24', 'ap-shanghai'
+
+          def call(action, payload):
+              ts = int(time.time())
+              date = datetime.fromtimestamp(ts, timezone.utc).strftime('%Y-%m-%d')
+              body = json.dumps(payload, separators=(',', ':'))
+              hashed = hashlib.sha256(body.encode()).hexdigest()
+              canon = 'POST\n/\n\ncontent-type:application/json\nhost:%s\nx-tc-action:%s\n\ncontent-type;host;x-tc-action\n%s' % (host, action.lower(), hashed)
+              sts = 'TC3-HMAC-SHA256\n%d\n%s/%s/tc3_request\n%s' % (ts, date, service, hashlib.sha256(canon.encode()).hexdigest())
+              def h(k, m): return hmac.new(k, m.encode(), hashlib.sha256).digest()
+              ksig = h(h(h(('TC3' + skey).encode(), date), service), 'tc3_request')
+              sig = hmac.new(ksig, sts.encode(), hashlib.sha256).hexdigest()
+              req = urllib.request.Request('https://%s/' % host, data=body.encode(), method='POST', headers={
+                  'Content-Type': 'application/json', 'Host': host, 'X-TC-Action': action,
+                  'X-TC-Version': version, 'X-TC-Region': region, 'X-TC-Timestamp': str(ts),
+                  'Authorization': 'TC3-HMAC-SHA256 Credential=%s/%s/%s/tc3_request, SignedHeaders=content-type;host;x-tc-action, Signature=%s' % (sid, date, service, sig)})
+              with urllib.request.urlopen(req, timeout=20) as r:
+                  return json.loads(r.read().decode())
+
+          resp = call('RebootInstance', {'InstanceId': 'lhins-laotwc5e'})
+          print('RebootInstance response:', json.dumps(resp))
+          if resp.get('Response', {}).get('RequestId'):
+              gh('issue', 'comment', NUM, '-R', REPO, '-b',
+                 "REBOOT_TRIGGERED %s — 失联超15分钟，已通过腾讯云接口触发实例重启（保险丝：每小时最多一次）。" % now.strftime('%Y-%m-%dT%H:%M:%SZ'))
+          else:
+              print("reboot call did not return RequestId, no marker posted")
+          PYEOF
