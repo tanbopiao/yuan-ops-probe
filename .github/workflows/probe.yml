@@ -1,0 +1,37 @@
+name: cloud-probe
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+permissions:
+  issues: write
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Probe targets
+        run: |
+          FAIL=""
+          if ! curl -sf -m 12 -o /dev/null https://yuanshu.huodouai.com; then FAIL="${FAIL}网站HTTP "; fi
+          if ! timeout 8 bash -c 'exec 3<>/dev/tcp/123.207.202.158/22' 2>/dev/null; then FAIL="${FAIL}SSH端口 "; fi
+          if ! timeout 8 bash -c 'exec 3<>/dev/tcp/123.207.202.158/9300' 2>/dev/null; then FAIL="${FAIL}内核端口9300 "; fi
+          echo "FAIL=$FAIL" >> "$GITHUB_ENV"
+      - name: Alert on failure
+        if: env.FAIL != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          N=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "云端失联告警 in:title" --json number --jq 'length')
+          if [ "$N" = "0" ]; then
+            gh issue create -R "$GITHUB_REPOSITORY" --title "云端失联告警" --body "失联项：${FAIL}（探测时间 $(date -u '+%F %T') UTC）。单轮失败可能是网络抖动；持续失联时本条目会更新时间，恢复后自动关闭。"
+          else
+            gh issue edit "$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search '云端失联告警 in:title' --json number --jq '.[0].number')" -R "$GITHUB_REPOSITORY" --body "失联项：${FAIL}（最近探测 $(date -u '+%F %T') UTC）。恢复后自动关闭。"
+          fi
+      - name: Resolve on recovery
+        if: env.FAIL == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for n in $(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "云端失联告警 in:title" --json number --jq '.[].number'); do
+            gh issue close "$n" -R "$GITHUB_REPOSITORY" -c "云端已恢复（$(date -u '+%F %T') UTC）。"
+          done
