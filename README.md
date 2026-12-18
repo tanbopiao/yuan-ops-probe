@@ -1,14 +1,8 @@
-# yuan-ops-probe 云端保活拨测
+# yuan-ops-probe
 
-## 出处
-元枢云端运维线「元运维」补缺：域外分钟级失联发现。由灵光智能体于 2026-12-13 建立并维护。
+云端可用性探测：每 5 分钟检查网站 HTTP、SSH 端口与内核判活，失联自动开告警 Issue，持续失联超 15 分钟触发实例重启（每小时最多一次）。
 
-## 用法
-- `cloud-probe`：每 5 分钟从 GitHub 侧探测元枢云端三项——网站 HTTP、SSH 端口、内核端口 9300。任一失联自动开告警 issue（GitHub 邮件通知），恢复自动关闭；连续失联只更新时间不重复开单。
-- `keepalive`：每月一次空提交，防止 GitHub 停用长期无活动的定时工作流。
+## 配置
 
-## 上游取舍
-探测用 GitHub 托管 runners 与内置 GITHUB_TOKEN，不引入第三方依赖、不存任何密钥。
-
-## 致谢
-GitHub Actions 免费公共工作流资源。
+- `SERVER_HOST`（可选，GitHub Secrets）：SSH 探测目标主机名或 IP，默认 `api.huodouai.com`。
+- `TENCENT_SECRET_ID` / `TENCENT_SECRET_KEY`（GitHub Secrets）：腾讯云 API 凭据，用于失联保险丝重启。

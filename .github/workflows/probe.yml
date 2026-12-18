@@ -10,10 +10,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Probe targets
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
         run: |
           FAIL=""
           if ! curl -sf -m 12 -o /dev/null https://yuanshu.huodouai.com; then FAIL="${FAIL}网站HTTP "; fi
-          if ! timeout 8 bash -c 'exec 3<>/dev/tcp/123.207.202.158/22' 2>/dev/null; then FAIL="${FAIL}SSH端口 "; fi
+          SERVER_HOST="${SERVER_HOST:-api.huodouai.com}"
+          if ! timeout 8 bash -c "exec 3<>/dev/tcp/${SERVER_HOST}/22" 2>/dev/null; then FAIL="${FAIL}SSH端口 "; fi
           MCP=$(curl -s -m 12 -o /dev/null -w '%{http_code}' https://yuanshu.huodouai.com/mcp/ || echo 000)
           V1=$(curl -s -m 12 -o /dev/null -w '%{http_code}' https://yuanshu.huodouai.com/v1/models || echo 000)
           if [ "$MCP" != "200" ] || [ "$V1" != "401" ]; then FAIL="${FAIL}内核判活(/mcp/=$MCP,/v1/=$V1) "; fi
